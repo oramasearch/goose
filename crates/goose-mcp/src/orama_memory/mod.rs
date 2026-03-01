@@ -3,18 +3,29 @@ pub mod types;
 
 use etcetera::{choose_app_strategy, AppStrategy};
 use rmcp::{
-    handler::server::router::tool::ToolRouter,
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
-        CallToolResult, Content, ErrorCode, ErrorData, Implementation, ServerCapabilities,
+        CallToolResult, Content, ErrorCode, ErrorData, Implementation, Meta, ServerCapabilities,
         ServerInfo,
     },
-    tool, tool_handler, tool_router, ServerHandler,
+    service::RequestContext,
+    tool, tool_handler, tool_router, RoleServer, ServerHandler,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+const WORKING_DIR_HEADER: &str = "agent-working-dir";
+
+fn extract_working_dir_from_meta(meta: &Meta) -> Option<PathBuf> {
+    meta.0
+        .get(WORKING_DIR_HEADER)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
 
 /// MCP server for semantic memory storage and retrieval.
 ///
@@ -57,7 +68,6 @@ impl OramaMemoryServer {
     }
 
     /// Ensure the global repository is initialized. Creates it on first use.
-    #[allow(dead_code)]
     async fn ensure_global_repo(
         &self,
     ) -> Result<tokio::sync::RwLockWriteGuard<'_, Option<repository::MemoryRepository>>, ErrorData>
@@ -75,7 +85,6 @@ impl OramaMemoryServer {
     }
 
     /// Ensure a project-specific repository is initialized. Returns the collection name.
-    #[allow(dead_code)]
     async fn ensure_project_repo(&self, working_dir: &Path) -> Result<String, ErrorData> {
         let collection_name = Self::project_collection_name(working_dir);
         let mut repos = self.project_repos.write().await;
@@ -96,12 +105,109 @@ impl OramaMemoryServer {
     }
 }
 
-// Tool methods -- placeholder for now. Real tools added in Plans 02 and 03.
+impl Default for OramaMemoryServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[tool_router(router = tool_router)]
 impl OramaMemoryServer {
-    #[tool(name = "__placeholder", description = "placeholder - will be replaced")]
-    async fn placeholder(&self) -> Result<CallToolResult, ErrorData> {
-        Ok(CallToolResult::success(vec![Content::text("placeholder")]))
+    #[tool(
+        name = "store_memory",
+        description = "Store a memory for future retrieval. Use this to save important information, decisions, preferences, error fixes, or any knowledge the agent should remember across sessions."
+    )]
+    async fn store_memory(
+        &self,
+        params: Parameters<types::StoreMemoryParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let params = params.0;
+        let importance = params.importance.clamp(1, 5);
+
+        let working_dir = extract_working_dir_from_meta(&context.meta);
+
+        // Project scope requires a working directory
+        if params.scope == "project" && working_dir.is_none() {
+            return Err(ErrorData::new(
+                ErrorCode::INVALID_PARAMS,
+                "Cannot store project-scoped memory: no working directory detected".to_string(),
+                None,
+            ));
+        }
+
+        // Build project context based on scope
+        let project_context = match params.scope.as_str() {
+            "global" => "global".to_string(),
+            _ => working_dir
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| "global".to_string()),
+        };
+
+        let doc = types::MemoryDocument::new(
+            params.content.clone(),
+            "explicit".to_string(),
+            "manual".to_string(),
+            params.source.clone(),
+            params.tags.clone(),
+            project_context,
+            importance,
+        );
+
+        // Generate embedding via spawn_blocking (CPU-intensive, must not block async runtime).
+        // CRITICAL: compute embedding BEFORE acquiring any write lock.
+        let content_for_embed = params.content.clone();
+        let embedding = tokio::task::spawn_blocking(move || {
+            oramacore_lite::embeddings::embed_single(&content_for_embed)
+        })
+        .await
+        .map_err(|e| {
+            ErrorData::new(
+                ErrorCode::INTERNAL_ERROR,
+                format!("Embedding task failed: {}", e),
+                None,
+            )
+        })?
+        .map_err(|e| {
+            ErrorData::new(
+                ErrorCode::INTERNAL_ERROR,
+                format!("Embedding generation failed: {}", e),
+                None,
+            )
+        })?;
+
+        // Store in the correct repository based on scope, persist immediately
+        let (doc_id, count) = if params.scope == "global" {
+            let mut guard = self.ensure_global_repo().await?;
+            let repo = guard.as_mut().unwrap();
+            repo.insert(&doc, &embedding);
+            repo.save(false).map_err(|e| {
+                ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None)
+            })?;
+            (doc.id.clone(), repo.document_count())
+        } else {
+            let collection_name =
+                self.ensure_project_repo(working_dir.as_ref().unwrap()).await?;
+            let mut repos = self.project_repos.write().await;
+            let repo = repos.get_mut(&collection_name).unwrap();
+            repo.insert(&doc, &embedding);
+            repo.save(false).map_err(|e| {
+                ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None)
+            })?;
+            (doc.id.clone(), repo.document_count())
+        };
+
+        let scope_label = if params.scope == "global" {
+            "globally"
+        } else {
+            "for this project"
+        };
+
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "Memory stored {} (id: {}). {} memories in collection.",
+            scope_label, doc_id, count
+        ))]))
     }
 }
 
