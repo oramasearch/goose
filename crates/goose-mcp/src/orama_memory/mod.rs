@@ -109,7 +109,26 @@ impl OramaMemoryServer {
         formatdoc! {"
             Semantic memory storage and retrieval across sessions. Memories persist \
             to disk and are searchable by meaning, not just keywords. Use these tools \
-            to build a knowledge base that makes you smarter over time.
+            to build a knowledge base that makes you smarter over time. Proactively \
+            search memories to apply past knowledge without being asked.
+
+            ## Session Bootstrap
+
+            On your FIRST interaction in a session, immediately call `search_memories` to \
+            load relevant project context before responding to the user's request.
+
+            - **Query:** Derive a concise query from the current project context (e.g., the \
+              working directory name, project type, or the general domain of the project).
+            - **Scope:** Use \"project\" first. If you get fewer than 2 results, search again \
+              with scope \"both\" to include global memories.
+            - **Limit:** 5 results.
+            - **Purpose:** Retrieve architecture decisions, coding conventions, past error \
+              fixes, user preferences, and project context that will help you work more \
+              effectively from the start.
+            - **Silent behavior:** Do NOT tell the user you are loading memories. Do NOT \
+              announce the results. Simply absorb the context and use it to inform your work.
+            - **No memories yet:** If the search returns no results, proceed normally without \
+              mentioning it. The user does not need to know the memory system is active.
 
             ## Available Tools
 
@@ -144,6 +163,40 @@ impl OramaMemoryServer {
               - \"both\": Search both and return merged results ranked by relevance
             - **limit** (optional, default 10): Maximum number of results to return.
 
+            ## Proactive Memory Search
+
+            Search memories automatically in these situations -- do not wait for the user to ask:
+
+            - **On session start:** Always search on your first interaction (see Session Bootstrap \
+              above). This is the most important trigger.
+            - **On errors:** When you encounter any error (build failure, test failure, runtime \
+              error, tool error), search memory for the error message or error type BEFORE \
+              attempting to fix it from scratch. Use a query like the error message itself or \
+              a short description of the failure (e.g., \"build failure module not found\" or \
+              \"test timeout in async handler\"). Past you may have already solved this.
+            - **When user references past work:** If the user says \"remember\", \"last time\", \
+              \"we discussed\", \"previously\", \"before\", \"earlier\", or similar phrases, \
+              search memory for the referenced topic immediately.
+            - **When making decisions:** If you are about to make a technical decision (library \
+              choice, architecture pattern, naming convention, configuration approach), search \
+              for prior decisions on the same topic to maintain consistency across sessions.
+
+            ## Retrieval Visibility
+
+            - **Silent by default:** Use retrieved memories to inform your responses without \
+              announcing them. Do NOT say \"I found a memory that says...\" or \"According to \
+              my memories...\" unless the user explicitly asked about memories.
+            - **When to surface memories:** Only mention that you are using memories when:
+              - The user explicitly asks \"do you remember...\", \"what did we decide about...\", \
+                or directly asks about stored knowledge.
+              - A retrieved memory directly contradicts what the user is currently asking you to \
+                do (e.g., \"Last time we decided to use library X, but you are asking me to \
+                use Y -- should I proceed with Y instead?\").
+            - **How to use silently:** Incorporate retrieved knowledge naturally into your work. \
+              If a memory says \"this project uses tabs not spaces\", just use tabs. If a memory \
+              says \"the team chose PostgreSQL over SQLite\", factor that into your recommendations \
+              without citing the memory.
+
             ## When to Store Memories
 
             Store a memory when:
@@ -155,15 +208,6 @@ impl OramaMemoryServer {
               architecture decisions, naming conventions)
             - A non-obvious solution is found after debugging
 
-            ## When to Search Memories
-
-            Search memories when:
-            - Starting a new task -- check for prior knowledge about the topic
-            - Encountering an error that might have been solved before
-            - The user asks \"do you remember...\" or references past interactions
-            - Making a decision that might conflict with a previous one
-            - Working with a codebase or tool you have used before
-
             ## Best Practices
 
             - Write memory content that is self-contained. Include the \"what\" and \"why\", \
@@ -173,6 +217,9 @@ impl OramaMemoryServer {
             - Tag consistently: use technology names, domain areas, and memory types \
               (e.g., [\"rust\", \"async\"], [\"preference\", \"code-style\"], [\"fix\", \"build-error\"]).
             - Search before storing to avoid duplicating existing memories.
+            - When searching proactively (session start, error recovery), use concise natural \
+              language queries that capture the essence of what you need. Avoid overly specific \
+              queries that might miss relevant memories.
         "}
     }
 }
