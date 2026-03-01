@@ -2,6 +2,7 @@ pub mod repository;
 pub mod types;
 
 use etcetera::{choose_app_strategy, AppStrategy};
+use indoc::formatdoc;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
@@ -99,9 +100,74 @@ impl OramaMemoryServer {
     }
 
     fn build_instructions() -> String {
-        "Memory storage and retrieval powered by semantic search. \
-         Tools: store_memory, search_memories."
-            .to_string()
+        formatdoc! {"
+            Semantic memory storage and retrieval across sessions. Memories persist \
+            to disk and are searchable by meaning, not just keywords. Use these tools \
+            to build a knowledge base that makes you smarter over time.
+
+            ## Available Tools
+
+            ### store_memory
+            Store important information for future retrieval.
+            - **content** (required): The information to remember. Be specific and self-contained \
+              -- the memory should make sense without conversation context.
+            - **tags** (optional): Descriptive lowercase tags for categorization. \
+              Examples: [\"rust\", \"error-handling\"], [\"architecture\", \"database\"], \
+              [\"preference\", \"formatting\"].
+            - **importance** (required, 1-5): How critical this memory is.
+              - 1: Trivial, nice-to-have
+              - 2: Minor, somewhat useful
+              - 3: Standard, generally useful (use as default)
+              - 4: Important, high value
+              - 5: Critical, must not lose (key decisions, critical fixes)
+            - **scope** (optional, default \"project\"): Where to store the memory.
+              - \"project\": Project-specific information (architecture, conventions, file patterns, \
+                local decisions). Only searchable when working in the same project.
+              - \"global\": Cross-project knowledge (user preferences, general tool usage, \
+                universal patterns). Searchable from any project.
+            - **source** (optional): Context about where this memory came from (e.g., file path, \
+              conversation topic).
+
+            ### search_memories
+            Search stored memories by natural language query.
+            - **query** (required): Describe what you are looking for in natural language. \
+              The search uses both keyword matching and semantic similarity.
+            - **scope** (optional, default \"both\"): Where to search.
+              - \"project\": Current project memories only
+              - \"global\": Global memories only
+              - \"both\": Search both and return merged results ranked by relevance
+            - **limit** (optional, default 10): Maximum number of results to return.
+
+            ## When to Store Memories
+
+            Store a memory when:
+            - The user explicitly asks you to remember something
+            - An important decision is made with rationale worth preserving
+            - An error is resolved and the fix should be remembered for next time
+            - The user states a preference or workflow choice
+            - You discover project facts worth retaining (file locations, API patterns, \
+              architecture decisions, naming conventions)
+            - A non-obvious solution is found after debugging
+
+            ## When to Search Memories
+
+            Search memories when:
+            - Starting a new task -- check for prior knowledge about the topic
+            - Encountering an error that might have been solved before
+            - The user asks \"do you remember...\" or references past interactions
+            - Making a decision that might conflict with a previous one
+            - Working with a codebase or tool you have used before
+
+            ## Best Practices
+
+            - Write memory content that is self-contained. Include the \"what\" and \"why\", \
+              not just a pointer to a conversation.
+            - Use project scope for most memories. Only use global for truly cross-project knowledge.
+            - Default to importance 3 unless the information is clearly trivial (1-2) or critical (4-5).
+            - Tag consistently: use technology names, domain areas, and memory types \
+              (e.g., [\"rust\", \"async\"], [\"preference\", \"code-style\"], [\"fix\", \"build-error\"]).
+            - Search before storing to avoid duplicating existing memories.
+        "}
     }
 }
 
