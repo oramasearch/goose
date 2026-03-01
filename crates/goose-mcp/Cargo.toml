@@ -57,7 +57,9 @@ libc = "0.2"
 mpatch = "=0.2.0"
 tokio-util = { workspace = true }
 uuid = { workspace = true }
+zebo = "0.5.2"
 oramacore_lite = { path = "../../../oramacore_lite" }
+oramacore_fields = { git = "https://github.com/oramasearch/oramacore_fields", branch = "main" }
 
 [dev-dependencies]
 serial_test = { workspace = true }
