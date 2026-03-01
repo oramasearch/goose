@@ -170,6 +170,15 @@ impl OramaMemoryServer {
                 universal patterns). Searchable from any project.
             - **source** (optional): Context about where this memory came from (e.g., file path, \
               conversation topic).
+            - **memory_type** (optional, default \"explicit\"): Category of memory being stored.
+              - \"explicit\": Standard user-prompted memory (default)
+              - \"decision\": Architectural or technical decision with rationale
+              - \"error-fix\": Error-fix pair from a resolved problem
+              - \"preference\": User preference or workflow choice
+              - \"project-fact\": Discovered project structure, pattern, or fact
+            - **capture_mode** (optional, default \"manual\"): How the memory was captured.
+              - \"manual\": User explicitly asked to remember something (default)
+              - \"auto\": Agent-initiated capture based on auto-capture rules below
 
             ### search_memories
             Search stored memories by natural language query.
@@ -180,6 +189,9 @@ impl OramaMemoryServer {
               - \"global\": Global memories only
               - \"both\": Search both and return merged results ranked by relevance
             - **limit** (optional, default 10): Maximum number of results to return.
+            - **memory_type** (optional): Filter results by memory category. Accepts: \
+              \"explicit\", \"decision\", \"error-fix\", \"preference\", \"project-fact\". \
+              If omitted, returns all types.
 
             ## Proactive Memory Search
 
@@ -226,6 +238,56 @@ impl OramaMemoryServer {
               architecture decisions, naming conventions)
             - A non-obvious solution is found after debugging
 
+            ## Auto-Capture Rules
+
+            Automatically store high-value knowledge as you work. Use `store_memory` with \
+            the appropriate `memory_type` and `capture_mode: \"auto\"` for each category below. \
+            Auto-capture is silent -- never tell the user you are storing a memory.
+
+            ### Decisions (memory_type: \"decision\")
+            When you make or recommend a significant technical decision (architecture choice, \
+            library selection, convention adoption, design pattern), store it with:
+            - Content format: \"Decision: [what was decided] / Rationale: [why this choice] / \
+              Context: [where it applies]\"
+            - Importance: 4-5 for architecture, 3 for minor conventions
+            - Include the memory_type as the first tag (e.g., tags: [\"decision\", \"architecture\", \"rust\"])
+            - Do NOT store: variable naming choices, formatting decisions, routine code structure
+
+            ### Error Fixes (memory_type: \"error-fix\")
+            When you resolve an error AND confirm the fix works (test passes, build succeeds, \
+            error does not recur), store it with:
+            - Content format: \"Error: [error message or description] / Cause: [root cause] / \
+              Fix: [what resolved it] / Context: [file, tool, or environment]\"
+            - Importance: 4 for recurring or tricky errors, 3 for one-off fixes
+            - Include the memory_type as the first tag (e.g., tags: [\"error-fix\", \"build\", \"rust\"])
+            - Do NOT store: fix attempts that have not been verified as working
+
+            ### Preferences (memory_type: \"preference\")
+            When the user explicitly states a preference or makes a workflow choice, store it:
+            - Content format: \"Preference: [what they prefer] / Context: [when this applies]\"
+            - Importance: 3-4
+            - Scope: \"global\" if it applies across projects, \"project\" if project-specific
+            - Include the memory_type as the first tag (e.g., tags: [\"preference\", \"code-style\"])
+            - Examples: code style preferences, tool preferences, communication style, naming conventions
+
+            ### Project Facts (memory_type: \"project-fact\")
+            When you discover project structure, patterns, or facts worth retaining, store them:
+            - Content format: \"Fact: [the discovered information] / Location: [where in the project]\"
+            - Scope: \"project\" (always project-scoped)
+            - Importance: 2-3
+            - Include the memory_type as the first tag (e.g., tags: [\"project-fact\", \"api\", \"endpoints\"])
+            - Examples: file locations, API endpoints, build commands, dependency relationships, \
+              project conventions
+
+            ### Auto-Capture Guidelines
+            - Search memory before storing to check if a similar memory already exists
+            - Be selective: capture only when reasonably confident the information will be useful \
+              in a future session
+            - Keep content concise (2-5 sentences) and self-contained -- it must make sense \
+              without the original conversation
+            - Store immediately when a capture-worthy pattern is recognized -- do not batch
+            - Include enough context for retrieval: use descriptive tags and specific content
+
             ## Best Practices
 
             - Write memory content that is self-contained. Include the \"what\" and \"why\", \
@@ -238,6 +300,8 @@ impl OramaMemoryServer {
             - When searching proactively (session start, error recovery), use concise natural \
               language queries that capture the essence of what you need. Avoid overly specific \
               queries that might miss relevant memories.
+            - For auto-captured memories, always set capture_mode to \"auto\" and memory_type to \
+              the appropriate category. This keeps auto-captures distinguishable from explicit memories.
         "}
     }
 }
