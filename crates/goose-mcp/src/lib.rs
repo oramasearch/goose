@@ -23,6 +23,7 @@ pub use computercontroller::ComputerControllerServer;
 pub use developer::rmcp_developer::DeveloperServer;
 pub use memory::MemoryServer;
 pub use tutorial::TutorialServer;
+pub use orama_memory::OramaMemoryServer;
 pub use oramacore_lite::server::OramaCoreLiteServer;
 
 /// Type definition for a function that spawns and serves a builtin extension server
