@@ -34,6 +34,24 @@ fn extract_working_dir_from_meta(meta: &Meta) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Validate memory_type values. Falls back to "explicit" for unknown values.
+fn validate_memory_type(value: &str) -> String {
+    match value {
+        "explicit" | "decision" | "error-fix" | "preference" | "project-fact" => {
+            value.to_string()
+        }
+        _ => "explicit".to_string(),
+    }
+}
+
+/// Validate capture_mode values. Falls back to "manual" for unknown values.
+fn validate_capture_mode(value: &str) -> String {
+    match value {
+        "manual" | "auto" => value.to_string(),
+        _ => "manual".to_string(),
+    }
+}
+
 /// MCP server for semantic memory storage and retrieval.
 ///
 /// Replaces the file-based MemoryServer with oramacore_lite-powered
@@ -380,10 +398,13 @@ impl OramaMemoryServer {
                 .unwrap_or_else(|| "global".to_string()),
         };
 
+        let memory_type = validate_memory_type(&params.memory_type);
+        let capture_mode = validate_capture_mode(&params.capture_mode);
+
         let doc = types::MemoryDocument::new(
             params.content.clone(),
-            "explicit".to_string(),
-            "manual".to_string(),
+            memory_type,
+            capture_mode,
             params.source.clone(),
             params.tags.clone(),
             project_context,
@@ -543,6 +564,17 @@ impl OramaMemoryServer {
             "global" => global_results,
             "project" => project_results,
             _ => merge_results(global_results, project_results, limit),
+        };
+
+        // Apply optional memory_type filter
+        let results = if let Some(ref filter_type) = params.memory_type {
+            let valid_type = validate_memory_type(filter_type);
+            results
+                .into_iter()
+                .filter(|r| r.memory_type == valid_type)
+                .collect()
+        } else {
+            results
         };
 
         if results.is_empty() {

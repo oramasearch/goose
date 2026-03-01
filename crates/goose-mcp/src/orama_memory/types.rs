@@ -64,10 +64,24 @@ pub struct StoreMemoryParams {
     pub scope: String,
     /// Optional source context (e.g., file being edited, conversation topic)
     pub source: Option<String>,
+    /// Memory category: "explicit" (default), "decision", "error-fix", "preference", "project-fact"
+    #[serde(default = "default_memory_type")]
+    pub memory_type: String,
+    /// Capture mode: "manual" (default, user-prompted) or "auto" (agent-initiated)
+    #[serde(default = "default_capture_mode")]
+    pub capture_mode: String,
 }
 
 fn default_scope() -> String {
     "project".to_string()
+}
+
+fn default_memory_type() -> String {
+    "explicit".to_string()
+}
+
+fn default_capture_mode() -> String {
+    "manual".to_string()
 }
 
 /// Input parameters for the search_memories tool.
@@ -81,6 +95,9 @@ pub struct SearchMemoriesParams {
     /// Maximum number of results to return (default: 10)
     #[serde(default = "default_limit")]
     pub limit: usize,
+    /// Optional filter by memory type: "explicit", "decision", "error-fix", "preference", "project-fact". If omitted, returns all types.
+    #[serde(default)]
+    pub memory_type: Option<String>,
 }
 
 fn default_both_scope() -> String {
