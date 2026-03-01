@@ -18,6 +18,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+// RRF fusion constants
+const RRF_K: f64 = 60.0;
+const BM25_WEIGHT: f64 = 0.5;
+const VECTOR_WEIGHT: f64 = 0.5;
+const RELEVANCE_THRESHOLD: f64 = 0.1; // 10% of best score
+
 const WORKING_DIR_HEADER: &str = "agent-working-dir";
 
 fn extract_working_dir_from_meta(meta: &Meta) -> Option<PathBuf> {
@@ -171,6 +177,122 @@ impl OramaMemoryServer {
     }
 }
 
+/// Reciprocal Rank Fusion: merge BM25 and vector search results into a single ranked list.
+fn reciprocal_rank_fusion(
+    bm25_results: &[(u64, f64)],
+    vector_results: &[(u64, f32)],
+    limit: usize,
+) -> Vec<(u64, f64)> {
+    let mut scores: HashMap<u64, f64> = HashMap::new();
+    for (rank, (doc_id, _)) in bm25_results.iter().enumerate() {
+        *scores.entry(*doc_id).or_insert(0.0) += BM25_WEIGHT / (RRF_K + rank as f64 + 1.0);
+    }
+    for (rank, (doc_id, _)) in vector_results.iter().enumerate() {
+        *scores.entry(*doc_id).or_insert(0.0) += VECTOR_WEIGHT / (RRF_K + rank as f64 + 1.0);
+    }
+    let mut results: Vec<_> = scores.into_iter().collect();
+    results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    results.truncate(limit);
+    results
+}
+
+/// Importance weighting: amplifies scores for high-importance memories.
+/// importance 1 -> 0.7x, importance 3 -> 0.9x, importance 5 -> 1.1x
+fn importance_weight(importance: u8) -> f64 {
+    0.6 + (importance as f64) * 0.1
+}
+
+/// Search a single repository using hybrid BM25+vector search with RRF fusion,
+/// importance weighting, score normalization, and relevance threshold.
+fn search_single_repo(
+    repo: &repository::MemoryRepository,
+    tokens: &[String],
+    query_embedding: &[f32],
+    limit: usize,
+    scope_label: &str,
+) -> Vec<types::SearchResult> {
+    let bm25_results = repo.search_fulltext(tokens, limit);
+    let vector_results = repo.search_vector(query_embedding, limit);
+
+    // If both searches returned nothing, skip fusion
+    if bm25_results.is_empty() && vector_results.is_empty() {
+        return Vec::new();
+    }
+
+    let fused = reciprocal_rank_fusion(&bm25_results, &vector_results, limit);
+
+    // Apply importance weighting
+    let weighted: Vec<(u64, f64)> = fused
+        .into_iter()
+        .filter_map(|(doc_id, rrf_score)| {
+            repo.get_document(doc_id).map(|doc| {
+                let weighted_score = rrf_score * importance_weight(doc.importance);
+                (doc_id, weighted_score)
+            })
+        })
+        .collect();
+
+    if weighted.is_empty() {
+        return Vec::new();
+    }
+
+    // Normalize scores to [0, 1]
+    let max_score = weighted
+        .iter()
+        .map(|(_, s)| *s)
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    if max_score <= 0.0 {
+        return Vec::new();
+    }
+
+    let mut results: Vec<types::SearchResult> = weighted
+        .into_iter()
+        .filter_map(|(doc_id, score)| {
+            let normalized = score / max_score;
+            // Apply relevance threshold
+            if normalized < RELEVANCE_THRESHOLD {
+                return None;
+            }
+            repo.get_document(doc_id).map(|doc| types::SearchResult {
+                id: doc.id.clone(),
+                content: doc.content.clone(),
+                relevance_score: normalized,
+                importance: doc.importance,
+                tags: doc.tags.clone(),
+                timestamp: doc.timestamp.clone(),
+                memory_type: doc.memory_type.clone(),
+                scope: scope_label.to_string(),
+            })
+        })
+        .collect();
+
+    results.sort_by(|a, b| {
+        b.relevance_score
+            .partial_cmp(&a.relevance_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    results.truncate(limit);
+    results
+}
+
+/// Merge results from global and project scopes into a single ranked list.
+fn merge_results(
+    global_results: Vec<types::SearchResult>,
+    project_results: Vec<types::SearchResult>,
+    limit: usize,
+) -> Vec<types::SearchResult> {
+    let mut merged = global_results;
+    merged.extend(project_results);
+    merged.sort_by(|a, b| {
+        b.relevance_score
+            .partial_cmp(&a.relevance_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    merged.truncate(limit);
+    merged
+}
+
 impl Default for OramaMemoryServer {
     fn default() -> Self {
         Self::new()
@@ -274,6 +396,115 @@ impl OramaMemoryServer {
             "Memory stored {} (id: {}). {} memories in collection.",
             scope_label, doc_id, count
         ))]))
+    }
+
+    #[tool(
+        name = "search_memories",
+        description = "Search stored memories using semantic search. Returns ranked results matching your natural language query. Use this to recall decisions, preferences, error fixes, and any previously stored knowledge."
+    )]
+    async fn search_memories(
+        &self,
+        params: Parameters<types::SearchMemoriesParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let params = params.0;
+        let limit = if params.limit == 0 { 10 } else { params.limit };
+
+        // Validate query
+        if params.query.trim().is_empty() {
+            return Err(ErrorData::new(
+                ErrorCode::INVALID_PARAMS,
+                "Search query cannot be empty".to_string(),
+                None,
+            ));
+        }
+
+        let working_dir = extract_working_dir_from_meta(&context.meta);
+
+        // Determine effective scope: fall back to "global" if project scope requested without working dir
+        let effective_scope = match params.scope.as_str() {
+            "project" | "both" if working_dir.is_none() => "global",
+            other => other,
+        };
+
+        // Tokenize query and generate embedding BEFORE acquiring any locks
+        let query_tokens = oramacore_lite::index::tokenize(&params.query);
+
+        let query_for_embed = params.query.clone();
+        let query_embedding = tokio::task::spawn_blocking(move || {
+            oramacore_lite::embeddings::embed_single(&query_for_embed)
+        })
+        .await
+        .map_err(|e| {
+            ErrorData::new(
+                ErrorCode::INTERNAL_ERROR,
+                format!("Embedding task failed: {}", e),
+                None,
+            )
+        })?
+        .map_err(|e| {
+            ErrorData::new(
+                ErrorCode::INTERNAL_ERROR,
+                format!("Query embedding failed: {}", e),
+                None,
+            )
+        })?;
+
+        // Search appropriate collections based on scope
+        let mut global_results = Vec::new();
+        let mut project_results = Vec::new();
+        let mut any_repo_exists = false;
+
+        // Search global repo if scope includes it
+        if effective_scope == "global" || effective_scope == "both" {
+            let guard = self.global_repo.read().await;
+            if let Some(repo) = guard.as_ref() {
+                any_repo_exists = true;
+                global_results =
+                    search_single_repo(repo, &query_tokens, &query_embedding, limit, "global");
+            }
+        }
+
+        // Search project repo if scope includes it
+        if effective_scope == "project" || effective_scope == "both" {
+            if let Some(ref wd) = working_dir {
+                let collection_name = Self::project_collection_name(wd);
+                let repos = self.project_repos.read().await;
+                if let Some(repo) = repos.get(&collection_name) {
+                    any_repo_exists = true;
+                    project_results = search_single_repo(
+                        repo,
+                        &query_tokens,
+                        &query_embedding,
+                        limit,
+                        "project",
+                    );
+                }
+            }
+        }
+
+        // Handle empty results
+        if !any_repo_exists {
+            return Ok(CallToolResult::success(vec![Content::text(
+                "No memories found. Use store_memory to save information for future retrieval.",
+            )]));
+        }
+
+        let results = match effective_scope {
+            "global" => global_results,
+            "project" => project_results,
+            _ => merge_results(global_results, project_results, limit),
+        };
+
+        if results.is_empty() {
+            return Ok(CallToolResult::success(vec![Content::text(
+                "No relevant memories found for this query.",
+            )]));
+        }
+
+        let json = serde_json::to_string_pretty(&results)
+            .map_err(|e| ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
     }
 }
 
