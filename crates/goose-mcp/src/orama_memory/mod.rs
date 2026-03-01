@@ -504,7 +504,8 @@ impl OramaMemoryServer {
 
         // Search global repo if scope includes it
         if effective_scope == "global" || effective_scope == "both" {
-            let guard = self.global_repo.read().await;
+            // Ensure repo is loaded from disk (idempotent — no-op if already loaded)
+            let guard = self.ensure_global_repo().await?;
             if let Some(repo) = guard.as_ref() {
                 any_repo_exists = true;
                 global_results =
@@ -515,7 +516,8 @@ impl OramaMemoryServer {
         // Search project repo if scope includes it
         if effective_scope == "project" || effective_scope == "both" {
             if let Some(ref wd) = working_dir {
-                let collection_name = Self::project_collection_name(wd);
+                // Ensure repo is loaded from disk (idempotent — no-op if already loaded)
+                let collection_name = self.ensure_project_repo(wd).await?;
                 let repos = self.project_repos.read().await;
                 if let Some(repo) = repos.get(&collection_name) {
                     any_repo_exists = true;
