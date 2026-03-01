@@ -60,7 +60,7 @@ pub static BUILTIN_EXTENSIONS: Lazy<HashMap<&'static str, SpawnServerFn>> = Lazy
         builtin!(developer, DeveloperServer),
         builtin!(autovisualiser, AutoVisualiserRouter),
         builtin!(computercontroller, ComputerControllerServer),
-        builtin!(memory, MemoryServer),
+        builtin!(memory, OramaMemoryServer),
         builtin!(tutorial, TutorialServer),
         builtin!(oramacore_lite, OramaCoreLiteServer),
     ])
