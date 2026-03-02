@@ -500,19 +500,41 @@ impl OramaMemoryServer {
         // Store in the correct repository based on scope, persist immediately
         let (doc_id, count) = if params.scope == "global" {
             let mut guard = self.ensure_global_repo().await?;
-            let repo = guard.as_mut().unwrap();
-            repo.insert(&doc, &embedding);
-            repo.save(false).map_err(|e| {
+            let repo = guard.as_mut().ok_or_else(|| {
+                ErrorData::new(
+                    ErrorCode::INTERNAL_ERROR,
+                    "Global repository not initialized".to_string(),
+                    None,
+                )
+            })?;
+            repo.insert(&doc, &embedding).map_err(|e| {
+                ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None)
+            })?;
+            repo.save().map_err(|e| {
                 ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None)
             })?;
             (doc.id.clone(), repo.document_count())
         } else {
-            let collection_name =
-                self.ensure_project_repo(working_dir.as_ref().unwrap()).await?;
+            let wd = working_dir.as_ref().ok_or_else(|| {
+                ErrorData::new(
+                    ErrorCode::INVALID_PARAMS,
+                    "No working directory for project scope".to_string(),
+                    None,
+                )
+            })?;
+            let collection_name = self.ensure_project_repo(wd).await?;
             let mut repos = self.project_repos.write().await;
-            let repo = repos.get_mut(&collection_name).unwrap();
-            repo.insert(&doc, &embedding);
-            repo.save(false).map_err(|e| {
+            let repo = repos.get_mut(&collection_name).ok_or_else(|| {
+                ErrorData::new(
+                    ErrorCode::INTERNAL_ERROR,
+                    "Project repository not found".to_string(),
+                    None,
+                )
+            })?;
+            repo.insert(&doc, &embedding).map_err(|e| {
+                ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None)
+            })?;
+            repo.save().map_err(|e| {
                 ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None)
             })?;
             (doc.id.clone(), repo.document_count())
