@@ -20,7 +20,6 @@ use oramacore_lite::index::tokenize;
 use zebo::Zebo;
 
 const PAGE_SIZE: u64 = 4096;
-const COMPACTION_THRESHOLD: usize = 50;
 const MIN_SIMILARITY: f32 = 0.3;
 const ZEBO_DIR: &str = "zebo";
 const FIELDS_DIR: &str = "fields";
@@ -118,6 +117,68 @@ impl MemoryRepository {
             }
         }
 
+        // Detect if indexes need rebuilding: documents loaded from Zebo but indexes are empty
+        let needs_rebuild = !documents.is_empty()
+            && content_index.current_version_number() == 0;
+
+        if needs_rebuild {
+            tracing::info!(
+                "Rebuilding search indexes for {} documents in {}",
+                documents.len(),
+                collection_root.display()
+            );
+
+            // Rebuild BM25 content index
+            for (&internal_id, doc) in &documents {
+                let tokens = tokenize(&doc.content);
+                if !tokens.is_empty() {
+                    let indexed_value = build_indexed_value_from_tokens(&tokens);
+                    content_index.insert(internal_id, indexed_value);
+                }
+            }
+
+            // Rebuild embedding index
+            for (&internal_id, doc) in &documents {
+                match oramacore_lite::embeddings::embed_single(&doc.content) {
+                    Ok(embedding) => {
+                        if embedding.len() == EMBEDDING_DIMENSIONS
+                            && embedding.iter().any(|&v| v != 0.0)
+                        {
+                            if let Some(value) =
+                                EmbeddingIndexer::new(EMBEDDING_DIMENSIONS).index_vec(&embedding)
+                            {
+                                embedding_index.insert(internal_id, value);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to regenerate embedding for doc {}: {}",
+                            doc.id, e
+                        );
+                    }
+                }
+            }
+
+            // Rebuild tag filter index
+            for (&internal_id, doc) in &documents {
+                for tag in &doc.tags {
+                    tags_filter.insert(&FilterValue::Plain(tag.clone()), internal_id);
+                }
+            }
+
+            // Persist rebuilt indexes to disk
+            let rebuild_version = 1u64;
+            content_index.compact(rebuild_version)?;
+            embedding_index.compact(rebuild_version)?;
+            tags_filter.compact(rebuild_version)?;
+            content_index.cleanup();
+            embedding_index.cleanup();
+            tags_filter.cleanup();
+
+            tracing::info!("Index rebuild complete for {}", collection_root.display());
+        }
+
         Ok(Self {
             content_index,
             embedding_index,
@@ -132,7 +193,7 @@ impl MemoryRepository {
     }
 
     /// Insert a memory document with its precomputed embedding. Returns the internal ID.
-    pub fn insert(&mut self, doc: &super::types::MemoryDocument, embedding: &[f32]) -> u64 {
+    pub fn insert(&mut self, doc: &super::types::MemoryDocument, embedding: &[f32]) -> anyhow::Result<u64> {
         let internal_id = self.next_internal_id;
         self.next_internal_id += 1;
         self.pending_ops += 1;
@@ -158,22 +219,23 @@ impl MemoryRepository {
         }
 
         // Zebo: persist document as JSON
-        let json = serde_json::to_string(doc).expect("json encode failed");
+        let json = serde_json::to_string(doc)
+            .map_err(|e| anyhow::anyhow!("json encode failed: {}", e))?;
         let zebo_doc = ZeboDocument::new(
             std::borrow::Cow::Owned(internal_id.to_string()),
             std::borrow::Cow::Owned(json),
         );
         self.zebo
             .reserve_space_for(&[(internal_id, zebo_doc)])
-            .expect("zebo reserve failed")
+            .map_err(|e| anyhow::anyhow!("zebo reserve failed: {}", e))?
             .write_all()
-            .expect("zebo write failed");
+            .map_err(|e| anyhow::anyhow!("zebo write failed: {}", e))?;
 
         // In-memory maps
         self.id_to_internal.insert(doc.id.clone(), internal_id);
         self.documents.insert(internal_id, doc.clone());
 
-        internal_id
+        Ok(internal_id)
     }
 
     /// BM25 full-text search over memory content. Returns (internal_id, score) pairs.
@@ -227,22 +289,16 @@ impl MemoryRepository {
         self.documents.get(&internal_id)
     }
 
-    /// Persist index to disk with optional compaction.
-    pub fn save(&mut self, force_compact: bool) -> anyhow::Result<()> {
-        let should_compact = force_compact || self.pending_ops >= COMPACTION_THRESHOLD;
-        let mut version = self.max_storage_version();
-
-        if should_compact {
-            version = version.saturating_add(1);
-            self.content_index.compact(version)?;
-            self.embedding_index.compact(version)?;
-            self.tags_filter.compact(version)?;
-            self.content_index.cleanup();
-            self.embedding_index.cleanup();
-            self.tags_filter.cleanup();
-            self.pending_ops = 0;
-        }
-
+    /// Persist indexes to disk. Always compacts all three indexes.
+    pub fn save(&mut self) -> anyhow::Result<()> {
+        let version = self.max_storage_version().saturating_add(1);
+        self.content_index.compact(version)?;
+        self.embedding_index.compact(version)?;
+        self.tags_filter.compact(version)?;
+        self.content_index.cleanup();
+        self.embedding_index.cleanup();
+        self.tags_filter.cleanup();
+        self.pending_ops = 0;
         Ok(())
     }
 
